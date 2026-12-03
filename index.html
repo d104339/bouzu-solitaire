@@ -1,0 +1,776 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>ソリティア（クロンダイク）</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background: #0a6b38;
+    background-image: radial-gradient(ellipse at 50% 30%, #128a4a 0%, #0a6b38 55%, #07522b 100%);
+    color: #fff;
+    min-height: 100dvh;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    overflow-x: hidden;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 12px;
+    padding: 8px 12px 2px;
+  }
+  header .title { font-size: 19px; font-weight: 700; letter-spacing: .04em; }
+  header .stats { font-size: 14px; opacity: .95; }
+  header .stats b { font-variant-numeric: tabular-nums; }
+  .controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    padding: 6px 12px 8px;
+  }
+  .controls button {
+    font: inherit; font-size: 14px;
+    background: #ffffff; color: #14532d;
+    border: none; border-radius: 8px;
+    padding: 8px 12px; min-height: 38px;
+    box-shadow: 0 1px 3px rgba(0,0,0,.35);
+    cursor: pointer;
+  }
+  .controls button:active { transform: translateY(1px); }
+  .controls button.on { background: #fbbf24; color: #451a03; font-weight: 700; }
+  .controls input {
+    font: inherit; font-size: 14px;
+    width: 7.5em; padding: 8px; min-height: 38px;
+    border: none; border-radius: 8px;
+    background: rgba(255,255,255,.92); color: #14532d;
+  }
+  .controls .seed { font-size: 13px; opacity: .95; margin-left: 2px; }
+  .controls .seed b { font-variant-numeric: tabular-nums; }
+
+  #board { padding: 2px 8px 14px; }
+  .row {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 6px;
+  }
+  #toprow { margin-bottom: 10px; }
+  .slot {
+    position: relative;
+    aspect-ratio: 5 / 7;
+    border-radius: 7px;
+  }
+  .slot.empty {
+    border: 2px solid rgba(255,255,255,.35);
+    background: rgba(0,0,0,.12);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .slot.empty .ghost { font-size: 26px; opacity: .45; }
+  .slot .count {
+    position: absolute; right: -2px; bottom: -6px; z-index: 40;
+    background: #111827; color: #fff;
+    font-size: 11px; line-height: 1;
+    padding: 3px 5px; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,.5);
+    font-variant-numeric: tabular-nums;
+  }
+  .slot .recycle { font-size: 30px; color: rgba(255,255,255,.8); }
+
+  .card {
+    position: absolute; left: 0; top: 0;
+    width: 100%; aspect-ratio: 5 / 7;
+    border-radius: 7px;
+    background: #fff; color: #1f2937;
+    box-shadow: 0 1px 3px rgba(0,0,0,.45);
+    overflow: hidden;
+  }
+  .card .tl {
+    position: absolute; top: 2px; left: 4px;
+    font-weight: 700; line-height: 1.05; text-align: center;
+  }
+  .card .tl .r { display: block; }
+  .card .tl .s { display: block; }
+  .card .big {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .card.red { color: #d61f2c; }
+  .card.black { color: #1f2937; }
+  .card.down {
+    background:
+      repeating-linear-gradient(45deg, #b91c1c 0 6px, #991b1b 6px 12px);
+    border: 3px solid #f8fafc;
+    box-shadow: 0 1px 3px rgba(0,0,0,.45), inset 0 0 0 2px #7f1d1d;
+  }
+  .card.sel {
+    outline: 3px solid #fbbf24;
+    outline-offset: -1px;
+    box-shadow: 0 0 0 2px rgba(0,0,0,.25), 0 4px 10px rgba(0,0,0,.5);
+  }
+  .col { position: relative; }
+  .col .card { position: absolute; }
+
+  #win {
+    display: none;
+    margin: 10px 12px 0;
+    background: rgba(255,255,255,.96); color: #14532d;
+    border-radius: 12px; padding: 14px 16px;
+    text-align: center;
+    box-shadow: 0 4px 14px rgba(0,0,0,.4);
+  }
+  #win.show { display: block; }
+  #win .big { font-size: 22px; font-weight: 800; margin-bottom: 4px; }
+  #win button {
+    font: inherit; font-size: 15px; margin-top: 8px;
+    background: #16a34a; color: #fff; border: none; border-radius: 8px;
+    padding: 9px 18px; min-height: 40px; cursor: pointer;
+  }
+  .hint { padding: 0 12px 10px; font-size: 12px; opacity: .85; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">ソリティア</div>
+  <div class="stats">スコア <b id="score">0</b>　手数 <b id="moves">0</b></div>
+</header>
+<div class="controls">
+  <button id="newBtn" type="button">新規ゲーム</button>
+  <input id="seedInput" type="text" inputmode="numeric" autocomplete="off" placeholder="シード（任意）">
+  <button id="undoBtn" type="button">↩ Undo</button>
+  <button id="drawBtn" type="button">引く枚数：1枚</button>
+  <span class="seed">シード <b id="seedVal">-</b></span>
+</div>
+<div id="win">
+  <div class="big">🎉 勝利！</div>
+  <div id="winStats"></div>
+  <button id="winNewBtn" type="button">新しいゲーム</button>
+</div>
+<div id="board">
+  <div class="row" id="toprow"></div>
+  <div class="row" id="tabrow"></div>
+</div>
+<div class="hint">山札タップ＝めくる（空なら再配布）／カードをタップで選択→移動先をタップ／ダブルタップ＝組札へ自動移動</div>
+<script>
+var module = { exports: {} };
+'use strict';
+/**
+ * Klondike Solitaire — 論理コア再構築（REA フェーズ3）
+ *
+ * 根拠は SPEC-SOL.md と封印済み正解表 fixtures/ のみ。原典は参照していない。
+ * DOM・描画は含まない。状態は原典スナップショット形式
+ * （各カード {id, up, gen}、gen は "deck" | "dom"）で観測できる。
+ *
+ * カード: id = suit*13 + (rank-1), suit 0..3, rank 1..13。
+ * 色: suit 1,2 が赤、suit 0,3 が黒（fixtures の合法／同色拒否ケースから確定）。
+ *
+ * 原典の癖（fixtures が ground truth のため意図的に再現したもの）:
+ *  Q1. Undo は宛先が waste / stock のとき宛先から除去せず、DOM 世代
+ *      オブジェクトを src へ push するだけ → カードが複製され総数が増える。
+ *  Q2. tableau / foundation 宛の Undo も、戻るカードは DOM 世代
+ *      オブジェクトに化ける。
+ *  Q3. 再配布ペナルティはクランプ付きで適用されるが、履歴にはクランプ前の
+ *      scoreDelta（-100 / -20）が残り、Undo はそれを素直に逆算する
+ *      （過剰復元）。
+ *  Q4. Undo はめくりを戻さない（pile 側オブジェクトは表向きのまま。
+ *      DOM 世代オブジェクト側の up だけが false に書き換わる）。
+ *  Q5. hasAnyMove は部分スタック移動と再配布を見ない（SPEC §6 / U1）。
+ */
+
+// ---------------------------------------------------------------- LCG
+function makeRng(seed) {
+  let st = (seed >>> 0) || 1; // seed 0 は 1 に化ける（SPEC §2）
+  let calls = 0;
+  return {
+    next() {
+      st = (st * 1664525 + 1013904223) >>> 0;
+      calls++;
+      return st / 4294967296;
+    },
+    get calls() { return calls; },
+  };
+}
+
+// ---------------------------------------------------------------- カード
+const suitOf = (id) => Math.floor(id / 13);
+const rankOf = (id) => (id % 13) + 1;
+const isRed = (id) => suitOf(id) === 1 || suitOf(id) === 2;
+
+// 色交互＋降順の連続（配列は下→上の順）かどうか
+function isValidRun(cards) {
+  for (let i = 0; i < cards.length; i++) {
+    if (!cards[i].up) return false;
+    if (i > 0) {
+      const below = cards[i - 1], above = cards[i];
+      if (rankOf(below.id) !== rankOf(above.id) + 1) return false;
+      if (isRed(below.id) === isRed(above.id)) return false;
+    }
+  }
+  return cards.length > 0;
+}
+
+// ---------------------------------------------------------------- 本体
+class Solitaire {
+  constructor() {
+    // DOM 世代オブジェクトは id ごとに1つだけ存在する単一物（原典 cardEls[id].__card）
+    this.domCards = [];
+    for (let id = 0; id < 52; id++) this.domCards.push({ id, up: false, gen: 'dom' });
+    this.drawCount = 1;
+    this.started = false;
+    this.stock = []; this.waste = [];
+    this.founds = [[], [], [], []];
+    this.tableau = [[], [], [], [], [], [], []];
+    this.score = 0; this.moves = 0;
+    this.sel = null; this.won = false;
+    this.history = [];
+    this.rngCalls = 0;
+  }
+
+  // ---- 配布 ----------------------------------------------------------
+  newGame(seed) {
+    const rng = makeRng(seed);
+    const deck = [];
+    for (let id = 0; id < 52; id++) deck.push({ id, up: false, gen: 'deck' });
+    for (let i = 51; i >= 1; i--) { // Fisher-Yates 降順、消費51回
+      const j = Math.floor(rng.next() * (i + 1));
+      const t = deck[i]; deck[i] = deck[j]; deck[j] = t;
+    }
+    this.rngCalls = rng.calls;
+    this.tableau = [[], [], [], [], [], [], []];
+    for (let col = 0; col < 7; col++) {
+      for (let k = 0; k <= col; k++) {
+        const c = deck.pop();
+        c.up = (k === col);
+        this.tableau[col].push(c);
+      }
+    }
+    this.stock = deck; // 残り24枚、末尾が次に引くカード
+    this.waste = [];
+    this.founds = [[], [], [], []];
+    this.score = 0; this.moves = 0;
+    this.sel = null; this.won = false;
+    this.history = [];
+    this.drawCount = 1;
+    this.started = true;
+  }
+
+  // ---- 判定 ----------------------------------------------------------
+  canPlaceTableau(card, colArr) {
+    if (colArr.length === 0) return rankOf(card.id) === 13;
+    const t = colArr[colArr.length - 1];
+    return t.up && isRed(t.id) !== isRed(card.id) && rankOf(t.id) === rankOf(card.id) + 1;
+  }
+  canFoundation(card) {
+    return rankOf(card.id) === this.founds[suitOf(card.id)].length + 1;
+  }
+  // SPEC §6: 先頭カード1枚の移動と stock からの引きしか見ない（癖 Q5）
+  hasAnyMove() {
+    if (this.stock.length > 0) return true;
+    const tops = [];
+    if (this.waste.length) tops.push(this.waste[this.waste.length - 1]);
+    for (const col of this.tableau) if (col.length) tops.push(col[col.length - 1]);
+    for (const f of this.founds) if (f.length) tops.push(f[f.length - 1]);
+    for (const c of tops) {
+      if (!c.up) continue;
+      if (this.canFoundation(c)) return true;
+      for (const col of this.tableau) if (this.canPlaceTableau(c, col)) return true;
+    }
+    return false;
+  }
+
+  // ---- 選択 ----------------------------------------------------------
+  _clearSel() { this.sel = null; }
+  selWaste() {
+    if (this.won) return;
+    this.sel = this.waste.length ? { type: 'waste' } : null;
+  }
+  selTab(col, idx) {
+    if (this.won) return;
+    const pile = this.tableau[col];
+    const card = pile[idx];
+    if (!card || !card.up || !isValidRun(pile.slice(idx))) { this.sel = null; return; }
+    this.sel = { type: 'tableau', col, idx };
+  }
+  selFound(suit) {
+    if (this.won) return;
+    this.sel = this.founds[suit].length ? { type: 'foundation', suit } : null;
+  }
+  // 選択中のカード群（src の配列順＝下→上）と移動元記述を返す
+  _selectedCards() {
+    const s = this.sel;
+    if (!s) return null;
+    if (s.type === 'waste') {
+      if (!this.waste.length) return null;
+      return { cards: [this.waste[this.waste.length - 1]], src: { type: 'waste' } };
+    }
+    if (s.type === 'tableau') {
+      return { cards: this.tableau[s.col].slice(s.idx), src: { type: 'tableau', col: s.col, idx: s.idx } };
+    }
+    if (s.type === 'foundation') {
+      const f = this.founds[s.suit];
+      if (!f.length) return null;
+      return { cards: [f[f.length - 1]], src: { type: 'foundation', suit: s.suit } };
+    }
+    return null;
+  }
+  _removeFromSrc(src, n) {
+    if (src.type === 'waste') this.waste.splice(this.waste.length - n, n);
+    else if (src.type === 'tableau') this.tableau[src.col].splice(src.idx, n);
+    else if (src.type === 'foundation') this.founds[src.suit].splice(this.founds[src.suit].length - n, n);
+  }
+  _pileOf(desc) {
+    if (desc.type === 'waste') return this.waste;
+    if (desc.type === 'stock') return this.stock;
+    if (desc.type === 'tableau') return this.tableau[desc.col];
+    if (desc.type === 'foundation') return this.founds[desc.suit];
+    throw new Error('bad pile desc');
+  }
+  // 移動元 tableau の新しいトップをめくり、ボーナスと履歴用 flippedId を返す
+  _flipExposed(src) {
+    if (src.type !== 'tableau') return null;
+    const pile = this.tableau[src.col];
+    if (pile.length && !pile[pile.length - 1].up) {
+      pile[pile.length - 1].up = true;
+      return pile[pile.length - 1].id;
+    }
+    return null;
+  }
+  _recordMove(src, dst, cards, scoreDelta, flippedId) {
+    this.history.push({
+      kind: 'move', src, dst,
+      ids: cards.map((c) => c.id),
+      upBefore: cards.map((c) => c.up),
+      scoreDelta, flippedId,
+    });
+  }
+
+  // ---- 移動 ----------------------------------------------------------
+  moveTab(col) {
+    if (this.won) return;
+    const got = this._selectedCards();
+    if (!got) { this.sel = null; return; }
+    const { cards, src } = got;
+    if (src.type === 'tableau' && src.col === col) { this.sel = null; return; } // 自分の列は選択解除のみ
+    if (!this.canPlaceTableau(cards[0], this.tableau[col])) { this.sel = null; return; }
+    let delta = 0;
+    if (src.type === 'waste') delta += 5;
+    else if (src.type === 'foundation') delta -= 15;
+    this._removeFromSrc(src, cards.length);
+    for (const c of cards) this.tableau[col].push(c);
+    const flippedId = this._flipExposed(src);
+    if (flippedId !== null) delta += 5;
+    this.score += delta;
+    this.moves++;
+    this._recordMove(src, { type: 'tableau', col }, cards, delta, flippedId);
+    this.sel = null;
+  }
+
+  moveFound(suit) {
+    if (this.won) return;
+    const got = this._selectedCards();
+    if (!got) { this.sel = null; return; }
+    const { cards, src } = got;
+    if (cards.length !== 1 || suitOf(cards[0].id) !== suit || !this.canFoundation(cards[0])) {
+      this.sel = null; return;
+    }
+    this._moveToFoundation(cards[0], src);
+    this.sel = null;
+  }
+
+  _moveToFoundation(card, src) {
+    let delta = 10;
+    this._removeFromSrc(src, 1);
+    this.founds[suitOf(card.id)].push(card);
+    const flippedId = this._flipExposed(src);
+    if (flippedId !== null) delta += 5;
+    this.score += delta;
+    this.moves++;
+    this._recordMove(src, { type: 'foundation', suit: suitOf(card.id) }, [card], delta, flippedId);
+    if (this.founds.every((f) => f.length === 13)) this.won = true; // checkWin は組札移動の末尾のみ
+  }
+
+  // ダブルクリック自動移動の等価手順：自スート組札へ行けるトップカードだけが動く
+  dblEq(src) {
+    if (this.won) return;
+    let card = null, from = null;
+    if (src.type === 'tableau') {
+      const pile = this.tableau[src.col];
+      if (!pile.length) return;
+      card = pile[pile.length - 1];
+      from = { type: 'tableau', col: src.col, idx: pile.length - 1 };
+    } else if (src.type === 'waste') {
+      if (!this.waste.length) return;
+      card = this.waste[this.waste.length - 1];
+      from = { type: 'waste' };
+    } else return;
+    if (!card.up || !this.canFoundation(card)) return; // ゲート：行けなければ無反応
+    this._moveToFoundation(card, from);
+    this.sel = null;
+  }
+
+  // ---- 山札 ----------------------------------------------------------
+  setDraw(n) { this.drawCount = n; }
+
+  draw() {
+    if (this.won) return;
+    if (this.stock.length > 0) {
+      const n = Math.min(this.drawCount, this.stock.length);
+      const seg = this.stock.splice(this.stock.length - n, n); // stock 配列順（下→上）
+      const upBefore = seg.map((c) => c.up);
+      for (let i = seg.length - 1; i >= 0; i--) { // 末尾から pop して waste へ
+        seg[i].up = true;
+        this.waste.push(seg[i]);
+      }
+      this.moves++;
+      this.history.push({
+        kind: 'draw', src: { type: 'stock' }, dst: { type: 'waste' },
+        ids: seg.map((c) => c.id), upBefore, scoreDelta: 0, flippedId: null,
+      });
+    } else if (this.waste.length > 0) {
+      // 再配布：waste を裏返して stock に戻す（次周も同順）
+      const ids = this.waste.map((c) => c.id);
+      const upBefore = this.waste.map((c) => c.up);
+      const pen = this.drawCount === 1 ? 100 : 20;
+      this.stock = this.waste.slice().reverse();
+      for (const c of this.stock) c.up = false;
+      this.waste = [];
+      this.score = Math.max(0, this.score - pen);
+      this.moves++;
+      this.history.push({
+        kind: 'recycle', src: { type: 'waste' }, dst: { type: 'stock' },
+        ids, upBefore, scoreDelta: -pen, flippedId: null, // クランプ前の delta（癖 Q3）
+      });
+    }
+    // stock も waste も空なら無変化
+  }
+
+  // ---- Undo（癖 Q1〜Q4 を再現） --------------------------------------
+  undo() {
+    if (this.won) return; // 勝利後は冒頭で return
+    const h = this.history.pop();
+    if (!h) return; // 空スタックは無変化
+    this.score -= h.scoreDelta;
+    this.moves--;
+    const dstIsLoose = h.dst.type === 'waste' || h.dst.type === 'stock';
+    if (!dstIsLoose) {
+      // tableau / foundation 宛は宛先から取り除く
+      this._pileOf(h.dst).splice(this._pileOf(h.dst).length - h.ids.length, h.ids.length);
+    }
+    // 戻るカードは常に DOM 世代オブジェクト（癖 Q1 / Q2）
+    const srcPile = this._pileOf(h.src);
+    h.ids.forEach((id, i) => {
+      const dc = this.domCards[id];
+      dc.up = h.upBefore[i];
+      srcPile.push(dc);
+    });
+    // めくりは戻らない：DOM 世代側の up だけ書き換わる（癖 Q4）
+    if (h.flippedId !== null && h.flippedId !== undefined) {
+      this.domCards[h.flippedId].up = false;
+    }
+    this.sel = null;
+  }
+
+  // ---- スナップショット（fixtures の expected と同形式） --------------
+  snapshot() {
+    const P = (a) => a.map((c) => ({ id: c.id, up: c.up, gen: c.gen }));
+    const total =
+      this.stock.length + this.waste.length +
+      this.founds.reduce((s, f) => s + f.length, 0) +
+      this.tableau.reduce((s, t) => s + t.length, 0);
+    return {
+      stock: P(this.stock),
+      waste: P(this.waste),
+      founds: this.founds.map(P),
+      tableau: this.tableau.map(P),
+      score: this.score,
+      moves: this.moves,
+      sel: this.sel ? { ...this.sel } : null,
+      drawCount: this.drawCount,
+      won: this.won,
+      started: this.started,
+      undoDepth: this.history.length,
+      total,
+      anyMove: this.hasAnyMove(),
+      rngCalls: this.rngCalls,
+    };
+  }
+}
+
+module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
+
+</script>
+<script>
+(function () {
+  var S = module.exports;
+  var Solitaire = S.Solitaire, suitOf = S.suitOf, rankOf = S.rankOf, isRed = S.isRed;
+  var SUITS = ['♠', '♥', '♦', '♣'];
+  var game = new Solitaire();
+  window.game = game; // 検証・デバッグ用
+  var drawMode = 1;
+  var curSeed = 0;
+
+  var board = document.getElementById('board');
+  var toprow = document.getElementById('toprow');
+  var tabrow = document.getElementById('tabrow');
+  var scoreEl = document.getElementById('score');
+  var movesEl = document.getElementById('moves');
+  var seedVal = document.getElementById('seedVal');
+  var seedInput = document.getElementById('seedInput');
+  var drawBtn = document.getElementById('drawBtn');
+  var winEl = document.getElementById('win');
+  var winStats = document.getElementById('winStats');
+
+  function rankLabel(r) { return r === 1 ? 'A' : r === 11 ? 'J' : r === 12 ? 'Q' : r === 13 ? 'K' : String(r); }
+
+  var fsTl = 14, fsBig = 26;
+  function cardEl(card) {
+    var d = document.createElement('div');
+    if (!card.up) { d.className = 'card down'; return d; }
+    d.className = 'card ' + (isRed(card.id) ? 'red' : 'black');
+    var label = rankLabel(rankOf(card.id));
+    var glyph = SUITS[suitOf(card.id)];
+    var tl = document.createElement('div');
+    tl.className = 'tl'; tl.style.fontSize = fsTl + 'px';
+    var r = document.createElement('span'); r.className = 'r'; r.textContent = label;
+    var s = document.createElement('span'); s.className = 's'; s.textContent = glyph;
+    tl.appendChild(r); tl.appendChild(s);
+    var big = document.createElement('div');
+    big.className = 'big'; big.style.fontSize = fsBig + 'px'; big.textContent = glyph;
+    d.appendChild(tl); d.appendChild(big);
+    return d;
+  }
+  function countBadge(n) {
+    var b = document.createElement('div');
+    b.className = 'count'; b.textContent = n;
+    return b;
+  }
+
+  function render() {
+    scoreEl.textContent = game.score;
+    movesEl.textContent = game.moves;
+    seedVal.textContent = curSeed;
+    drawBtn.textContent = '引く枚数：' + drawMode + '枚';
+    drawBtn.classList.toggle('on', drawMode === 3);
+    if (game.won) {
+      winStats.textContent = 'スコア ' + game.score + ' ／ 手数 ' + game.moves + ' ／ シード ' + curSeed;
+      winEl.classList.add('show');
+    } else {
+      winEl.classList.remove('show');
+    }
+
+    // ---------- 上段：stock / waste / foundations ----------
+    toprow.innerHTML = '';
+    var probe = document.createElement('div'); probe.className = 'slot';
+    toprow.appendChild(probe);
+    var cardW = probe.clientWidth || 48;
+    var cardH = cardW * 7 / 5;
+    fsTl = Math.max(11, cardW * 0.30);
+    fsBig = cardW * 0.55;
+    toprow.innerHTML = '';
+
+    // stock
+    var stockSlot = document.createElement('div');
+    stockSlot.className = 'slot'; stockSlot.dataset.stock = '1';
+    if (game.stock.length) {
+      var sc = cardEl(game.stock[game.stock.length - 1]); // 裏向き表示
+      stockSlot.appendChild(sc);
+      stockSlot.appendChild(countBadge(game.stock.length));
+    } else if (game.waste.length) {
+      stockSlot.className = 'slot empty';
+      var rec = document.createElement('div');
+      rec.className = 'recycle'; rec.textContent = '↻';
+      stockSlot.appendChild(rec);
+      stockSlot.appendChild(countBadge(game.waste.length));
+    } else {
+      stockSlot.className = 'slot empty';
+    }
+    toprow.appendChild(stockSlot);
+
+    // waste（最大3枚を扇形に、操作できるのは一番上だけ）
+    var wasteSlot = document.createElement('div');
+    wasteSlot.className = 'slot';
+    var w = game.waste;
+    var show = Math.min(3, w.length);
+    for (var i = 0; i < show; i++) {
+      var wc = cardEl(w[w.length - show + i]);
+      wc.style.left = (i * cardW * 0.24) + 'px';
+      wc.style.zIndex = String(i + 1);
+      if (i === show - 1) {
+        wc.dataset.waste = '1';
+        if (game.sel && game.sel.type === 'waste') wc.classList.add('sel');
+      } else {
+        wc.style.pointerEvents = 'none';
+      }
+      wasteSlot.appendChild(wc);
+    }
+    if (w.length) wasteSlot.appendChild(countBadge(w.length));
+    toprow.appendChild(wasteSlot);
+
+    // spacer
+    toprow.appendChild(document.createElement('div'));
+
+    // foundations
+    for (var s2 = 0; s2 < 4; s2++) {
+      var f = game.founds[s2];
+      var fSlot = document.createElement('div');
+      fSlot.dataset.found = String(s2);
+      if (f.length) {
+        fSlot.className = 'slot';
+        var fc = cardEl(f[f.length - 1]);
+        fc.dataset.found = String(s2);
+        if (game.sel && game.sel.type === 'foundation' && game.sel.suit === s2) fc.classList.add('sel');
+        fSlot.appendChild(fc);
+        fSlot.appendChild(countBadge(f.length));
+      } else {
+        fSlot.className = 'slot empty';
+        var gh = document.createElement('div');
+        gh.className = 'ghost'; gh.textContent = SUITS[s2];
+        gh.style.color = (s2 === 1 || s2 === 2) ? '#fca5a5' : '#e5e7eb';
+        fSlot.appendChild(gh);
+      }
+      toprow.appendChild(fSlot);
+    }
+
+    // ---------- 場札 ----------
+    // 列が画面に収まるようオフセットを圧縮する
+    var tabTop = tabrow.getBoundingClientRect().top + window.scrollY;
+    var avail = window.innerHeight - (tabrow.getBoundingClientRect().top) - 12;
+    var offD = cardW * 0.15, offU = cardW * 0.42;
+    var maxExtra = 0;
+    game.tableau.forEach(function (pile) {
+      var extra = 0;
+      pile.forEach(function (c) { extra += c.up ? offU : offD; });
+      if (pile.length) extra -= pile[0].up ? offU : offD;
+      if (extra > maxExtra) maxExtra = extra;
+    });
+    if (maxExtra > 0 && cardH + maxExtra > avail) {
+      var scale = Math.max(0, (avail - cardH) / maxExtra);
+      offD = Math.max(3.5, offD * scale);
+      offU = Math.max(11, offU * scale);
+    }
+
+    tabrow.innerHTML = '';
+    game.tableau.forEach(function (pile, col) {
+      var colEl = document.createElement('div');
+      colEl.className = 'col'; colEl.dataset.col = String(col);
+      var outline = document.createElement('div');
+      outline.className = 'slot empty';
+      outline.style.position = 'absolute'; outline.style.left = '0'; outline.style.top = '0'; outline.style.width = '100%';
+      colEl.appendChild(outline);
+      var top = 0;
+      pile.forEach(function (card, idx) {
+        var ce = cardEl(card);
+        ce.style.top = top + 'px';
+        ce.style.zIndex = String(idx + 1);
+        ce.dataset.tab = '1'; ce.dataset.col = String(col); ce.dataset.idx = String(idx);
+        if (game.sel && game.sel.type === 'tableau' && game.sel.col === col && idx >= game.sel.idx) {
+          ce.classList.add('sel');
+        }
+        colEl.appendChild(ce);
+        top += card.up ? offU : offD;
+      });
+      var h = pile.length ? (top - (pile[pile.length - 1].up ? offU : offD) + cardH) : cardH;
+      colEl.style.height = h + 'px';
+      tabrow.appendChild(colEl);
+    });
+  }
+
+  // ---------- 操作 ----------
+  var lastTap = { key: null, t: 0 };
+  function isDouble(key) {
+    var now = performance.now();
+    var d = lastTap.key === key && (now - lastTap.t) < 330;
+    lastTap = { key: key, t: now };
+    return d;
+  }
+
+  function onStock() { game.draw(); render(); }
+
+  function onWaste() {
+    if (!game.waste.length) return;
+    if (isDouble('waste')) {
+      game.dblEq({ type: 'waste' });
+      lastTap = { key: null, t: 0 };
+      render(); return;
+    }
+    if (game.sel && game.sel.type === 'waste') game.sel = null;
+    else game.selWaste();
+    render();
+  }
+
+  function onFoundation(suit) {
+    if (game.sel) game.moveFound(suit);
+    else game.selFound(suit);
+    render();
+  }
+
+  function onTableauCard(col, idx) {
+    var pile = game.tableau[col];
+    var card = pile[idx];
+    if (card && card.up && idx === pile.length - 1 && isDouble('tab' + col)) {
+      game.dblEq({ type: 'tableau', col: col });
+      lastTap = { key: null, t: 0 };
+      render(); return;
+    }
+    var sel = game.sel;
+    if (sel) {
+      if (sel.type === 'tableau' && sel.col === col) {
+        if (card && card.up && idx !== sel.idx) game.selTab(col, idx);
+        else game.moveTab(col); // 自分の列 → コアが選択解除のみ行う
+      } else {
+        game.moveTab(col);
+      }
+    } else if (card && card.up) {
+      game.selTab(col, idx);
+    }
+    render();
+  }
+
+  function onColumn(col) {
+    if (game.sel) game.moveTab(col);
+    render();
+  }
+
+  board.addEventListener('click', function (e) {
+    var t = e.target;
+    var stockEl = t.closest('[data-stock]');
+    if (stockEl) { onStock(); return; }
+    var wasteEl = t.closest('[data-waste]');
+    if (wasteEl) { onWaste(); return; }
+    var foundEl = t.closest('[data-found]');
+    if (foundEl) { onFoundation(parseInt(foundEl.dataset.found, 10)); return; }
+    var tabEl = t.closest('[data-tab]');
+    if (tabEl) { onTableauCard(parseInt(tabEl.dataset.col, 10), parseInt(tabEl.dataset.idx, 10)); return; }
+    var colEl = t.closest('[data-col]');
+    if (colEl) { onColumn(parseInt(colEl.dataset.col, 10)); return; }
+  });
+  board.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  function startGame(seed) {
+    curSeed = seed >>> 0;
+    game.newGame(curSeed);
+    game.setDraw(drawMode); // コアの newGame は drawCount を 1 に戻すため再適用
+    render();
+  }
+  function randomSeed() { return Math.floor(Math.random() * 2147483647); }
+
+  document.getElementById('newBtn').addEventListener('click', function () {
+    var v = seedInput.value.trim();
+    if (v !== '' && /^\d+$/.test(v)) startGame(parseInt(v, 10));
+    else startGame(randomSeed());
+  });
+  document.getElementById('winNewBtn').addEventListener('click', function () { startGame(randomSeed()); });
+  document.getElementById('undoBtn').addEventListener('click', function () { game.undo(); render(); });
+  drawBtn.addEventListener('click', function () {
+    drawMode = drawMode === 1 ? 3 : 1;
+    game.setDraw(drawMode);
+    render();
+  });
+  window.addEventListener('resize', render);
+
+  startGame(randomSeed());
+})();
+</script>
+</body>
+</html>
