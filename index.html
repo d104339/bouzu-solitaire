@@ -176,6 +176,11 @@ var module = { exports: {} };
  *  Q4. Undo はめくりを戻さない（pile 側オブジェクトは表向きのまま。
  *      DOM 世代オブジェクト側の up だけが false に書き換わる）。
  *  Q5. hasAnyMove は部分スタック移動と再配布を見ない（SPEC §6 / U1）。
+ *
+ * ※ 遊べる版（このファイル）では、実プレイで破綻する Q1〜Q4 の Undo の癖は
+ *   修正済み（カード複製・スコア過剰復元・めくり未復元・世代化けを排し、
+ *   Undo が状態を正確に復元するようにした）。検証済みコア（../rebuild/）は
+ *   無改変で、逸脱の詳細は playable/PHASE4-BUILD.md に記録している。
  */
 
 // ---------------------------------------------------------------- LCG
@@ -342,6 +347,7 @@ class Solitaire {
       ids: cards.map((c) => c.id),
       upBefore: cards.map((c) => c.up),
       scoreDelta, flippedId,
+      scoreBefore: this.score - scoreDelta, // Undo の正確な復元用（遊べる版の修正）
     });
   }
 
@@ -426,12 +432,14 @@ class Solitaire {
       this.history.push({
         kind: 'draw', src: { type: 'stock' }, dst: { type: 'waste' },
         ids: seg.map((c) => c.id), upBefore, scoreDelta: 0, flippedId: null,
+        scoreBefore: this.score,
       });
     } else if (this.waste.length > 0) {
       // 再配布：waste を裏返して stock に戻す（次周も同順）
       const ids = this.waste.map((c) => c.id);
       const upBefore = this.waste.map((c) => c.up);
       const pen = this.drawCount === 1 ? 100 : 20;
+      const scoreBefore = this.score; // クランプ前のスコア（Undo の正確な復元用・遊べる版の修正）
       this.stock = this.waste.slice().reverse();
       for (const c of this.stock) c.up = false;
       this.waste = [];
@@ -439,34 +447,35 @@ class Solitaire {
       this.moves++;
       this.history.push({
         kind: 'recycle', src: { type: 'waste' }, dst: { type: 'stock' },
-        ids, upBefore, scoreDelta: -pen, flippedId: null, // クランプ前の delta（癖 Q3）
+        ids, upBefore, scoreDelta: -pen, flippedId: null, scoreBefore,
       });
     }
     // stock も waste も空なら無変化
   }
 
-  // ---- Undo（癖 Q1〜Q4 を再現） --------------------------------------
+  // ---- Undo（遊べる版で修正：癖 Q1〜Q4 を排し、正確に復元する） --------
+  // 検証済みコアからの逸脱。詳細は playable/PHASE4-BUILD.md を参照。
   undo() {
     if (this.won) return; // 勝利後は冒頭で return
     const h = this.history.pop();
     if (!h) return; // 空スタックは無変化
-    this.score -= h.scoreDelta;
+    // スコアは操作前の値へ正確に戻す（クランプ／過剰復元の解消）
+    this.score = (h.scoreBefore !== undefined) ? h.scoreBefore : this.score - h.scoreDelta;
     this.moves--;
-    const dstIsLoose = h.dst.type === 'waste' || h.dst.type === 'stock';
-    if (!dstIsLoose) {
-      // tableau / foundation 宛は宛先から取り除く
-      this._pileOf(h.dst).splice(this._pileOf(h.dst).length - h.ids.length, h.ids.length);
-    }
-    // 戻るカードは常に DOM 世代オブジェクト（癖 Q1 / Q2）
+    // 宛先の種別によらず、移動したカード本体を宛先から取り戻す（複製の解消）
+    const dstPile = this._pileOf(h.dst);
+    const removed = dstPile.splice(dstPile.length - h.ids.length, h.ids.length);
+    // draw / recycle は宛先での並びが移動元と逆転しているため、戻す向きを反転する
+    const restore = (h.kind === 'draw' || h.kind === 'recycle') ? removed.slice().reverse() : removed;
     const srcPile = this._pileOf(h.src);
-    h.ids.forEach((id, i) => {
-      const dc = this.domCards[id];
-      dc.up = h.upBefore[i];
-      srcPile.push(dc);
+    restore.forEach((card, i) => {
+      card.up = h.upBefore[i];
+      srcPile.push(card);
     });
-    // めくりは戻らない：DOM 世代側の up だけ書き換わる（癖 Q4）
-    if (h.flippedId !== null && h.flippedId !== undefined) {
-      this.domCards[h.flippedId].up = false;
+    // めくりも戻す：場札 pile 内の当該カード本体を裏向きに戻す
+    if (h.flippedId !== null && h.flippedId !== undefined && h.src.type === 'tableau') {
+      const pile = this.tableau[h.src.col];
+      for (const card of pile) if (card.id === h.flippedId) { card.up = false; break; }
     }
     this.sel = null;
   }
