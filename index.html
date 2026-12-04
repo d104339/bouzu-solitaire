@@ -128,6 +128,10 @@
     padding: 9px 18px; min-height: 40px; cursor: pointer;
   }
   .hint { padding: 0 12px 10px; font-size: 12px; opacity: .85; }
+  #helpMsg {
+    padding: 0 12px 6px; font-size: 14px; font-weight: 600;
+    min-height: 1.5em; color: #fef9c3;
+  }
 </style>
 </head>
 <body>
@@ -139,9 +143,11 @@
   <button id="newBtn" type="button">新規ゲーム</button>
   <input id="seedInput" type="text" inputmode="numeric" autocomplete="off" placeholder="シード（任意）">
   <button id="undoBtn" type="button">↩ Undo</button>
+  <button id="helpBtn" type="button">お助け</button>
   <button id="drawBtn" type="button">引く枚数：1枚</button>
   <span class="seed">シード <b id="seedVal">-</b></span>
 </div>
+<div id="helpMsg" role="status"></div>
 <div id="win">
   <div class="big">🎉 勝利！</div>
   <div id="winStats"></div>
@@ -151,7 +157,7 @@
   <div class="row" id="toprow"></div>
   <div class="row" id="tabrow"></div>
 </div>
-<div class="hint">山札タップ＝めくる（空なら再配布）／カードをタップで選択→移動先をタップ／ダブルタップ＝組札へ自動移動</div>
+<div class="hint">山札タップ＝めくる（空なら再配布）／カードをタップで選択→移動先をタップ／ダブルタップ＝組札へ自動移動／お助け＝自動で1手進める（必要なら山札を引いてから）</div>
 <script>
 var module = { exports: {} };
 'use strict';
@@ -512,7 +518,7 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
 <script>
 (function () {
   var S = module.exports;
-  var Solitaire = S.Solitaire, suitOf = S.suitOf, rankOf = S.rankOf, isRed = S.isRed;
+  var Solitaire = S.Solitaire, suitOf = S.suitOf, rankOf = S.rankOf, isRed = S.isRed, isValidRun = S.isValidRun;
   var SUITS = ['♠', '♥', '♦', '♣'];
   var game = new Solitaire();
   window.game = game; // 検証・デバッグ用
@@ -527,6 +533,7 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
   var seedVal = document.getElementById('seedVal');
   var seedInput = document.getElementById('seedInput');
   var drawBtn = document.getElementById('drawBtn');
+  var helpMsg = document.getElementById('helpMsg');
   var winEl = document.getElementById('win');
   var winStats = document.getElementById('winStats');
 
@@ -741,7 +748,148 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
     render();
   }
 
+  // ---------- お助け（UI層の機能：コアの公開関数と状態だけで実装） ----------
+  function cardLabel(id) { return SUITS[suitOf(id)] + rankLabel(rankOf(id)); }
+
+  // 探索用の状態コピー（カードは {id, up, gen} の複製。実盤面は一切触らない）
+  function cloneGame() {
+    var cp = function (pile) { return pile.map(function (c) { return { id: c.id, up: c.up, gen: c.gen }; }); };
+    var sim = new Solitaire();
+    sim.stock = cp(game.stock);
+    sim.waste = cp(game.waste);
+    sim.founds = game.founds.map(cp);
+    sim.tableau = game.tableau.map(cp);
+    sim.score = game.score; sim.moves = game.moves;
+    sim.drawCount = game.drawCount;
+    sim.won = game.won; sim.started = game.started;
+    sim.sel = null; sim.history = [];
+    return sim;
+  }
+
+  // 優先順位つきで合法手を1つ探す。見つからなければ null
+  // 戻り値: {src:'tab', col, idx, dst:'tab', dcol} | {src:'tab', col, idx, dst:'found'}
+  //       | {src:'waste', dst:'tab', dcol} | {src:'waste', dst:'found'}
+  function findMove(sim) {
+    var tab = sim.tableau;
+    var c, d, pile, fu, i;
+    function firstUpIdx(p) { for (var k = 0; k < p.length; k++) if (p[k].up) return k; return p.length; }
+    // 優先1: 裏向きカードがめくれる移動（場札の表向き部分を全部どかす）
+    for (c = 0; c < 7; c++) {
+      pile = tab[c];
+      if (!pile.length) continue;
+      fu = firstUpIdx(pile);
+      if (fu === 0 || fu >= pile.length) continue;
+      var run = pile.slice(fu);
+      if (isValidRun(run)) {
+        for (d = 0; d < 7; d++) {
+          if (d === c) continue;
+          if (sim.canPlaceTableau(run[0], tab[d])) return { src: 'tab', col: c, idx: fu, dst: 'tab', dcol: d };
+        }
+      }
+      // 表向きがトップ1枚だけなら、組札へ出してもめくれる
+      if (fu === pile.length - 1 && sim.canFoundation(pile[pile.length - 1])) {
+        return { src: 'tab', col: c, idx: fu, dst: 'found' };
+      }
+    }
+    // 優先2: 捨て札→組札
+    if (sim.waste.length && sim.canFoundation(sim.waste[sim.waste.length - 1])) {
+      return { src: 'waste', dst: 'found' };
+    }
+    // 優先3: 場札→組札
+    for (c = 0; c < 7; c++) {
+      pile = tab[c];
+      if (pile.length && pile[pile.length - 1].up && sim.canFoundation(pile[pile.length - 1])) {
+        return { src: 'tab', col: c, idx: pile.length - 1, dst: 'found' };
+      }
+    }
+    // 優先4: 捨て札→場札
+    if (sim.waste.length) {
+      var wtop = sim.waste[sim.waste.length - 1];
+      for (d = 0; d < 7; d++) {
+        if (sim.canPlaceTableau(wtop, tab[d])) return { src: 'waste', dst: 'tab', dcol: d };
+      }
+    }
+    // 優先5: 場札→場札（部分スタック含む。「Kの列を別の空列へ移すだけ」は除く）
+    for (c = 0; c < 7; c++) {
+      pile = tab[c];
+      if (!pile.length) continue;
+      for (i = firstUpIdx(pile); i < pile.length; i++) {
+        var r = pile.slice(i);
+        if (!isValidRun(r)) continue;
+        for (d = 0; d < 7; d++) {
+          if (d === c) continue;
+          if (tab[d].length === 0 && i === 0) continue; // 列ごと空列へ＝無意味
+          if (sim.canPlaceTableau(r[0], tab[d])) return { src: 'tab', col: c, idx: i, dst: 'tab', dcol: d };
+        }
+      }
+    }
+    return null;
+  }
+
+  // コピー上で「引く→手探し」を繰り返し、最初に手が出来るまでの計画を立てる
+  // 戻り値: {calls, draws, recycled, move} | null（山札を一巡しても手が無い）
+  function planHelp() {
+    var sim = cloneGame();
+    var mv = findMove(sim);
+    if (mv) return { calls: 0, draws: 0, recycled: false, move: mv };
+    if (!sim.stock.length && !sim.waste.length) return null;
+    var seen = {};
+    var calls = 0, draws = 0, recycled = false;
+    while (calls < 200) {
+      var sig = sim.stock.map(function (x) { return x.id; }).join(',') + '|' +
+                sim.waste.map(function (x) { return x.id; }).join(',');
+      if (seen[sig]) return null; // 一巡した（同じ山札状態に戻った）
+      seen[sig] = true;
+      var isRecycle = sim.stock.length === 0;
+      sim.draw();
+      calls++;
+      if (isRecycle) recycled = true; else draws++;
+      mv = findMove(sim);
+      if (mv) return { calls: calls, draws: draws, recycled: recycled, move: mv };
+    }
+    return null;
+  }
+
+  function onHelp() {
+    if (game.won) { helpMsg.textContent = 'すでに勝利しています'; return; }
+    var plan = planHelp();
+    if (!plan) { helpMsg.textContent = '手がありません'; render(); return; }
+    var mv = plan.move;
+    // 計画どおりに実盤面で引く（コアの draw を通すので Undo で戻せる）
+    for (var i = 0; i < plan.calls; i++) game.draw();
+    // 表示用に移動カードと移動先トップを実盤面から読む
+    var card, runLen = 1, destTop = null;
+    if (mv.src === 'tab') {
+      var pile = game.tableau[mv.col];
+      card = pile[mv.idx];
+      runLen = pile.length - mv.idx;
+    } else {
+      card = game.waste[game.waste.length - 1];
+    }
+    if (mv.dst === 'tab' && game.tableau[mv.dcol].length) {
+      destTop = game.tableau[mv.dcol][game.tableau[mv.dcol].length - 1];
+    }
+    // 移動もコアの選択→移動 API で実行する
+    if (mv.src === 'tab') game.selTab(mv.col, mv.idx); else game.selWaste();
+    if (mv.dst === 'tab') game.moveTab(mv.dcol); else game.moveFound(suitOf(card.id));
+    // 何をしたかを表示
+    var subj = cardLabel(card.id) + (runLen > 1 ? ' など' + runLen + '枚' : '');
+    var text;
+    if (mv.dst === 'found') text = subj + ' を 組札へ移動しました';
+    else if (destTop) text = subj + ' を ' + cardLabel(destTop.id) + ' の上に移動しました';
+    else text = subj + ' を 空き列へ移動しました';
+    if (plan.calls > 0) {
+      var prefix = plan.draws > 0
+        ? '山札を' + plan.draws + '回引いて' + (plan.recycled ? '（再配布含む）' : '')
+        : '山札を再配布して';
+      text = prefix + '、' + text;
+    }
+    helpMsg.textContent = text;
+    render();
+  }
+
   board.addEventListener('click', function (e) {
+    helpMsg.textContent = '';
     var t = e.target;
     var stockEl = t.closest('[data-stock]');
     if (stockEl) { onStock(); return; }
@@ -757,6 +905,7 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
   board.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
   function startGame(seed) {
+    helpMsg.textContent = '';
     curSeed = seed >>> 0;
     game.newGame(curSeed);
     game.setDraw(drawMode); // コアの newGame は drawCount を 1 に戻すため再適用
@@ -770,7 +919,8 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
     else startGame(randomSeed());
   });
   document.getElementById('winNewBtn').addEventListener('click', function () { startGame(randomSeed()); });
-  document.getElementById('undoBtn').addEventListener('click', function () { game.undo(); render(); });
+  document.getElementById('undoBtn').addEventListener('click', function () { helpMsg.textContent = ''; game.undo(); render(); });
+  document.getElementById('helpBtn').addEventListener('click', onHelp);
   drawBtn.addEventListener('click', function () {
     drawMode = drawMode === 1 ? 3 : 1;
     game.setDraw(drawMode);
