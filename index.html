@@ -766,13 +766,47 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
     return sim;
   }
 
+  // お助けが直前に実行した場札→場札移動の記録（往復防止用）。
+  // {ids:[移動したカード群], fromCol, toCol,
+  //  fromTopId: 移動元の先頭カード（移動後に移動元のトップになったカード。列が空なら null）,
+  //  toTopId:   移動先の先頭カード（移動前に移動先のトップだったカード。空列なら null）}
+  var lastHelpMove = null;
+
+  // cand が lastHelpMove の「正確な逆向きの手」なら true
+  // （同じカード群を、前の移動先の列から、前の移動元の先頭カードの上へ戻す手）
+  function isForbiddenReverse(sim, cand, forbid) {
+    if (!forbid || !cand || cand.src !== 'tab' || cand.dst !== 'tab') return false;
+    if (cand.col !== forbid.toCol || cand.dcol !== forbid.fromCol) return false;
+    var pile = sim.tableau[cand.col];
+    if (pile.length - cand.idx !== forbid.ids.length) return false;
+    for (var k = 0; k < forbid.ids.length; k++) {
+      if (pile[cand.idx + k].id !== forbid.ids[k]) return false;
+    }
+    // カード群の直下にあるカードが、前の移動で敷かれた移動先の先頭と一致すること
+    var underId = cand.idx > 0 ? pile[cand.idx - 1].id : null;
+    if (underId !== forbid.toTopId) return false;
+    // 戻し先の先頭が、前の移動元の先頭と一致すること
+    var dp = sim.tableau[cand.dcol];
+    var topId = dp.length ? dp[dp.length - 1].id : null;
+    return topId === forbid.fromTopId;
+  }
+
+  // 盤面の署名（プレイヤー操作で盤面が変わったかの判定用。選択状態は含めない）
+  function boardSignature() {
+    var ids = function (p) { return p.map(function (c) { return c.id + (c.up ? 'u' : 'd'); }).join(','); };
+    return ids(game.stock) + '|' + ids(game.waste) + '|' +
+      game.founds.map(ids).join('/') + '|' + game.tableau.map(ids).join('/');
+  }
+
   // 優先順位つきで合法手を1つ探す。見つからなければ null
+  // forbid（lastHelpMove）を渡すと、その正確な逆向きの手だけを候補から除外する
   // 戻り値: {src:'tab', col, idx, dst:'tab', dcol} | {src:'tab', col, idx, dst:'found'}
   //       | {src:'waste', dst:'tab', dcol} | {src:'waste', dst:'found'}
-  function findMove(sim) {
+  function findMove(sim, forbid) {
     var tab = sim.tableau;
     var c, d, pile, fu, i;
     function firstUpIdx(p) { for (var k = 0; k < p.length; k++) if (p[k].up) return k; return p.length; }
+    function ok(cand) { return !isForbiddenReverse(sim, cand, forbid); }
     // 優先1: 裏向きカードがめくれる移動（場札の表向き部分を全部どかす）
     for (c = 0; c < 7; c++) {
       pile = tab[c];
@@ -783,30 +817,39 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
       if (isValidRun(run)) {
         for (d = 0; d < 7; d++) {
           if (d === c) continue;
-          if (sim.canPlaceTableau(run[0], tab[d])) return { src: 'tab', col: c, idx: fu, dst: 'tab', dcol: d };
+          if (sim.canPlaceTableau(run[0], tab[d])) {
+            var m1 = { src: 'tab', col: c, idx: fu, dst: 'tab', dcol: d };
+            if (ok(m1)) return m1;
+          }
         }
       }
       // 表向きがトップ1枚だけなら、組札へ出してもめくれる
       if (fu === pile.length - 1 && sim.canFoundation(pile[pile.length - 1])) {
-        return { src: 'tab', col: c, idx: fu, dst: 'found' };
+        var m2 = { src: 'tab', col: c, idx: fu, dst: 'found' };
+        if (ok(m2)) return m2;
       }
     }
     // 優先2: 捨て札→組札
     if (sim.waste.length && sim.canFoundation(sim.waste[sim.waste.length - 1])) {
-      return { src: 'waste', dst: 'found' };
+      var m3 = { src: 'waste', dst: 'found' };
+      if (ok(m3)) return m3;
     }
     // 優先3: 場札→組札
     for (c = 0; c < 7; c++) {
       pile = tab[c];
       if (pile.length && pile[pile.length - 1].up && sim.canFoundation(pile[pile.length - 1])) {
-        return { src: 'tab', col: c, idx: pile.length - 1, dst: 'found' };
+        var m4 = { src: 'tab', col: c, idx: pile.length - 1, dst: 'found' };
+        if (ok(m4)) return m4;
       }
     }
     // 優先4: 捨て札→場札
     if (sim.waste.length) {
       var wtop = sim.waste[sim.waste.length - 1];
       for (d = 0; d < 7; d++) {
-        if (sim.canPlaceTableau(wtop, tab[d])) return { src: 'waste', dst: 'tab', dcol: d };
+        if (sim.canPlaceTableau(wtop, tab[d])) {
+          var m5 = { src: 'waste', dst: 'tab', dcol: d };
+          if (ok(m5)) return m5;
+        }
       }
     }
     // 優先5: 場札→場札（部分スタック含む。「Kの列を別の空列へ移すだけ」は除く）
@@ -819,7 +862,10 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
         for (d = 0; d < 7; d++) {
           if (d === c) continue;
           if (tab[d].length === 0 && i === 0) continue; // 列ごと空列へ＝無意味
-          if (sim.canPlaceTableau(r[0], tab[d])) return { src: 'tab', col: c, idx: i, dst: 'tab', dcol: d };
+          if (sim.canPlaceTableau(r[0], tab[d])) {
+            var m6 = { src: 'tab', col: c, idx: i, dst: 'tab', dcol: d };
+            if (ok(m6)) return m6;
+          }
         }
       }
     }
@@ -827,42 +873,50 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
   }
 
   // コピー上で「引く→手探し」を繰り返し、最初に手が出来るまでの計画を立てる
-  // 戻り値: {calls, draws, recycled, move} | null（山札を一巡しても手が無い）
+  // 往復防止の記憶（lastHelpMove）は山札引きを挟んでも保持し、探索中も逆向きの手を除外する
+  // 戻り値: {calls, draws, recycled, move} | {blocked:true}（残る手が除外した逆向きだけ）
+  //       | null（山札を一巡しても手が無い）
   function planHelp() {
     var sim = cloneGame();
-    var mv = findMove(sim);
+    var forbid = lastHelpMove;
+    var mv = findMove(sim, forbid);
     if (mv) return { calls: 0, draws: 0, recycled: false, move: mv };
-    if (!sim.stock.length && !sim.waste.length) return null;
+    // 除外しなければ手がある＝残る手は逆向きだけ、を探索中ずっと追う
+    var onlyReverse = !!(forbid && findMove(sim, null));
+    if (!sim.stock.length && !sim.waste.length) return onlyReverse ? { blocked: true } : null;
     var seen = {};
     var calls = 0, draws = 0, recycled = false;
     while (calls < 200) {
       var sig = sim.stock.map(function (x) { return x.id; }).join(',') + '|' +
                 sim.waste.map(function (x) { return x.id; }).join(',');
-      if (seen[sig]) return null; // 一巡した（同じ山札状態に戻った）
+      if (seen[sig]) return onlyReverse ? { blocked: true } : null; // 一巡した（同じ山札状態に戻った）
       seen[sig] = true;
       var isRecycle = sim.stock.length === 0;
       sim.draw();
       calls++;
       if (isRecycle) recycled = true; else draws++;
-      mv = findMove(sim);
+      mv = findMove(sim, forbid);
       if (mv) return { calls: calls, draws: draws, recycled: recycled, move: mv };
+      if (!onlyReverse && forbid && findMove(sim, null)) onlyReverse = true;
     }
-    return null;
+    return onlyReverse ? { blocked: true } : null;
   }
 
   function onHelp() {
     if (game.won) { helpMsg.textContent = 'すでに勝利しています'; return; }
     var plan = planHelp();
     if (!plan) { helpMsg.textContent = '手がありません'; render(); return; }
+    if (plan.blocked) { helpMsg.textContent = '進展する手がありません'; render(); return; }
     var mv = plan.move;
     // 計画どおりに実盤面で引く（コアの draw を通すので Undo で戻せる）
     for (var i = 0; i < plan.calls; i++) game.draw();
     // 表示用に移動カードと移動先トップを実盤面から読む
-    var card, runLen = 1, destTop = null;
+    var card, runLen = 1, destTop = null, movedIds = null;
     if (mv.src === 'tab') {
       var pile = game.tableau[mv.col];
       card = pile[mv.idx];
       runLen = pile.length - mv.idx;
+      movedIds = pile.slice(mv.idx).map(function (c) { return c.id; });
     } else {
       card = game.waste[game.waste.length - 1];
     }
@@ -872,6 +926,20 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
     // 移動もコアの選択→移動 API で実行する
     if (mv.src === 'tab') game.selTab(mv.col, mv.idx); else game.selWaste();
     if (mv.dst === 'tab') game.moveTab(mv.dcol); else game.moveFound(suitOf(card.id));
+    // 往復防止：今回の手が場札→場札なら、次回お助けで逆向きを除外できるよう記録する
+    // （それ以外の手は逆向きが候補になり得ないので記録は消す）
+    if (mv.src === 'tab' && mv.dst === 'tab' && movedIds) {
+      var srcPile = game.tableau[mv.col];
+      lastHelpMove = {
+        ids: movedIds,
+        fromCol: mv.col,
+        toCol: mv.dcol,
+        fromTopId: srcPile.length ? srcPile[srcPile.length - 1].id : null,
+        toTopId: destTop ? destTop.id : null
+      };
+    } else {
+      lastHelpMove = null;
+    }
     // 何をしたかを表示
     var subj = cardLabel(card.id) + (runLen > 1 ? ' など' + runLen + '枚' : '');
     var text;
@@ -890,22 +958,35 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
 
   board.addEventListener('click', function (e) {
     helpMsg.textContent = '';
+    var sigBefore = boardSignature();
     var t = e.target;
     var stockEl = t.closest('[data-stock]');
-    if (stockEl) { onStock(); return; }
-    var wasteEl = t.closest('[data-waste]');
-    if (wasteEl) { onWaste(); return; }
-    var foundEl = t.closest('[data-found]');
-    if (foundEl) { onFoundation(parseInt(foundEl.dataset.found, 10)); return; }
-    var tabEl = t.closest('[data-tab]');
-    if (tabEl) { onTableauCard(parseInt(tabEl.dataset.col, 10), parseInt(tabEl.dataset.idx, 10)); return; }
-    var colEl = t.closest('[data-col]');
-    if (colEl) { onColumn(parseInt(colEl.dataset.col, 10)); return; }
+    if (stockEl) { onStock(); }
+    else {
+      var wasteEl = t.closest('[data-waste]');
+      if (wasteEl) { onWaste(); }
+      else {
+        var foundEl = t.closest('[data-found]');
+        if (foundEl) { onFoundation(parseInt(foundEl.dataset.found, 10)); }
+        else {
+          var tabEl = t.closest('[data-tab]');
+          if (tabEl) { onTableauCard(parseInt(tabEl.dataset.col, 10), parseInt(tabEl.dataset.idx, 10)); }
+          else {
+            var colEl = t.closest('[data-col]');
+            if (colEl) { onColumn(parseInt(colEl.dataset.col, 10)); }
+          }
+        }
+      }
+    }
+    // プレイヤーが自分で盤面を変えたら、往復防止の記憶をリセットする
+    // （選択だけ・不合法タップ等、盤面が変わらなければ保持する）
+    if (boardSignature() !== sigBefore) lastHelpMove = null;
   });
   board.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
   function startGame(seed) {
     helpMsg.textContent = '';
+    lastHelpMove = null; // 新規ゲームでは往復防止の記憶をリセット
     curSeed = seed >>> 0;
     game.newGame(curSeed);
     game.setDraw(drawMode); // コアの newGame は drawCount を 1 に戻すため再適用
@@ -919,7 +1000,7 @@ module.exports = { Solitaire, makeRng, suitOf, rankOf, isRed, isValidRun };
     else startGame(randomSeed());
   });
   document.getElementById('winNewBtn').addEventListener('click', function () { startGame(randomSeed()); });
-  document.getElementById('undoBtn').addEventListener('click', function () { helpMsg.textContent = ''; game.undo(); render(); });
+  document.getElementById('undoBtn').addEventListener('click', function () { helpMsg.textContent = ''; lastHelpMove = null; game.undo(); render(); });
   document.getElementById('helpBtn').addEventListener('click', onHelp);
   drawBtn.addEventListener('click', function () {
     drawMode = drawMode === 1 ? 3 : 1;
